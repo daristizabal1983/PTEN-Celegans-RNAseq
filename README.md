@@ -44,8 +44,11 @@ This repository contains the reproducible R Markdown pipelines and knitted HTML 
     ├── counts.csv                           # [External download — see Data Availability below]
     └── Wormseq_Ghaddar2023/
         └── cds_baseline_post_sub.h5ad       # [External download — see Data Availability below]
+```
+---
 
-Data Availability & Setup
+## Data Availability & Setup
+
 Because the processed gene count matrix (292 MB) and single-cell reference atlas (1.88 GB) exceed GitHub's file size limit, please download them into data/ before re-running the .Rmd scripts:
 
 Raw Sequencing Reads (FASTQ):
