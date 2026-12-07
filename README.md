@@ -65,3 +65,35 @@ Adult C. elegans scRNA-seq Reference Atlas (data/Wormseq_Ghaddar2023/cds_baselin
 Required only for Script 02 (02_SingleWorm_Adult_RNAseq_Analysis.Rmd).
 
 Download cds_baseline_post_sub.h5ad from WormSeq (Ghaddar et al., Science Advances, 2023) and place it at data/Wormseq_Ghaddar2023/cds_baseline_post_sub.h5ad.
+
+## Software Requirements & How to Run
+
+Analyses were executed in R v4.4.1. Required CRAN and Bioconductor packages include:
+
+Normalization & Differential Expression: scran (v1.32.0), DESeq2 (v1.44.0)
+
+Annotation & Atlas Processing: org.Ce.eg.db (v3.19.1), AnnotationDbi, rhdf5, Matrix
+
+Data Manipulation & Visualization: data.table, dplyr, tidyr, tibble, stringr, reshape2, readxl, readr, ggplot2, ggrepel, cowplot, pheatmap, corrplot, dendextend
+
+Complete package versions and session details are recorded in the sessionInfo() section at the end of 01_L1_Pools_RNAseq_Analysis.html and 02_SingleWorm_Adult_RNAseq_Analysis.html.
+
+## Running the Scripts
+
+Clone this repository (https://github.com/[YOUR-GITHUB-USERNAME]/PTEN-Celegans-RNAseq) and place counts.csv and cds_baseline_post_sub.h5ad into data/ as outlined above.
+
+Open either .Rmd file in RStudio and click Knit (or run rmarkdown::render("01_L1_Pools_RNAseq_Analysis.Rmd")).
+
+Output figures and tables are automatically generated in results/L1_pools/ and results/SingleWorm/.
+
+## Citation
+
+If you use this code or data, please cite:
+
+Aristizábal-Corrales, D., Velázquez-Mudarra, A., et al. In vivo functional characterization of PTEN cancer variants reveals context-dependent phenotypic severity and interindividual variability. (2026).
+
+Code archive (Zenodo): https://zenodo.org/records/24950887
+
+Processed count matrix (Zenodo): https://zenodo.org/records/24950887
+
+Raw sequencing data (NCBI SRA): BioProject PRJNA1505187
