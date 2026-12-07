@@ -80,7 +80,7 @@ Complete package versions and session details are recorded in the sessionInfo() 
 
 ## Running the Scripts
 
-Clone this repository (https://github.com/[YOUR-GITHUB-USERNAME]/PTEN-Celegans-RNAseq) and place counts.csv and cds_baseline_post_sub.h5ad into data/ as outlined above.
+Clone this repository (https://github.com/daristizabal1983/PTEN-Celegans-RNAseq)) and place counts.csv and cds_baseline_post_sub.h5ad into data/ as outlined above.
 
 Open either .Rmd file in RStudio and click Knit (or run rmarkdown::render("01_L1_Pools_RNAseq_Analysis.Rmd")).
 
