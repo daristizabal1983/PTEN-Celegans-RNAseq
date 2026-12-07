@@ -1,0 +1,421 @@
+---
+title: "01 — L1 Starved Pools RNA-seq Analysis (Single & Double Mutants)"
+author: "Aristizábal-Corrales & Velázquez-Mudarra et al."
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    theme: flatly
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+
+library(data.table)
+library(dplyr)
+library(tidyr)
+library(tibble)
+library(stringr)
+library(reshape2)
+library(scran)
+library(DESeq2)
+library(org.Ce.eg.db)
+library(AnnotationDbi)
+library(ggplot2)
+library(ggrepel)
+library(cowplot)
+library(pheatmap)
+library(UpSetR)
+library(ComplexUpset)
+
+theme_set(theme_cowplot())
+
+# Create output directories if they do not exist
+dir.create("results/L1_pools/figures", recursive = TRUE, showWarnings = FALSE)
+dir.create("results/L1_pools/tables",  recursive = TRUE, showWarnings = FALSE)
+dir.create("results/L1_pools/celest",  recursive = TRUE, showWarnings = FALSE)
+```
+
+## 1. Data Loading & Sample Selection
+
+We load gene-level raw counts (aligned to WormBase WS265 with `STAR` and quantified via `featureCounts`) and sample metadata for both L1 starved pool experiments:
+- **Experiment 1 (Single-variant allelic series):** `1A` (WT N2), `2A` (*ok480*), `3A` (*D68G*), `4A` (*N92K*), `5A` (*H105L*), `6A` (*C150G*), `7A` (*R175Q*), `8A` (*C181F*), `9A` (*R218C*), `10A` (*Y222D*).
+- **Experiment 2 (Genetic interaction with *cdc-25.1*):** `WA` (WT N2), `SA` (*cdc-25.1[S46F]*), `RA` (*daf-18[R175Q]*), `DA` (*cdc-25.1[S46F]; daf-18[R175Q]*).
+
+```{r load-data}
+# Load raw counts and remove rRNA gene rrn-3.1 (WBGene00004622)
+df <- fread("data/counts.csv")
+df <- df[GeneName != "WBGene00004622"]
+
+# Load sample annotations
+annots <- fread("data/sample_annotations.csv")
+annots[, `:=`(
+  Technical_replicate  = factor(Technical_replicate),
+  Biological_replicate = factor(Biological_replicate),
+  Genotype             = gsub("-", "", Genotype),
+  Condition            = factor(Condition)
+)]
+
+# Merge counts with metadata and retain L1 stage samples (excluding adult outlier H_22)
+df <- merge(df, annots, by = "Basename")
+df <- df[Sample != "H_22" & Stage == "L1"]
+```
+
+## 2. Quality Control & `scran` Normalization
+
+1. Separate endogenous *C. elegans* genes from ERCC spike-in controls.
+2. Exclude low-depth libraries (`total counts < median(library size) / 10`).
+3. Retain expressed transcripts with >= 5 counts in > 50% of samples.
+4. Compute pooling-based size factors with `scran::calculateSumFactors()`.
+
+```{r qc-and-normalization}
+# Reshape endogenous gene counts (genes x samples)
+gene_df <- df[!grepl("^ERCC", GeneName)]
+counts_mat <- acast(gene_df, GeneName ~ Sample, value.var = "Count", fun.aggregate = sum, fill = 0)
+
+# Reshape ERCC spike-in counts (spike-ins x samples)
+ercc_df <- df[grepl("^ERCC", GeneName)]
+ercc_mat   <- acast(ercc_df, GeneName ~ Sample, value.var = "Count", fun.aggregate = sum, fill = 0)
+
+# --- Sample QC: Library size & mRNA/ERCC ratio ---
+count_thresh <- median(colSums(counts_mat)) / 10
+mRNA_content <- colSums(counts_mat) / (colSums(counts_mat) + colSums(ercc_mat))
+
+cat("Library size threshold:", round(count_thresh), "\n")
+cat("Low-count samples removed:",
+    paste(colnames(counts_mat)[colSums(counts_mat) <= count_thresh], collapse = ", "), "\n")
+
+# Filter low-count samples and low-abundance transcripts (>= 5 counts in > 50% of samples)
+keep_samples <- colSums(counts_mat) > count_thresh & mRNA_content > 0
+counts_mat   <- counts_mat[, keep_samples]
+ercc_mat     <- ercc_mat[, keep_samples]
+
+keep_genes   <- rowMeans(counts_mat >= 5) > 0.5
+counts_mat   <- counts_mat[keep_genes, ]
+annots_unique <- annots[!duplicated(Sample)]
+annots_l1     <- annots_unique[match(colnames(counts_mat), Sample)]
+annots_l1$mRNA_fraction <- mRNA_content[annots_l1$Sample]
+
+cat("Retained samples:", ncol(counts_mat), "| Retained transcripts:", nrow(counts_mat), "\n")
+
+# --- scran Normalization ---
+nf_scran <- calculateSumFactors(counts_mat)
+mat_norm <- sweep(counts_mat, 2, nf_scran, "/")
+
+# Verify concordance between scran size factors and ERCC spike-in scaling
+nf_spike <- colSums(ercc_mat) / mean(colSums(ercc_mat))
+cat("Pearson correlation (log2 scran vs. log2 ERCC size factors): r =",
+    round(cor(log2(nf_scran), log2(nf_spike)), 3), "\n")
+```
+
+## 3. Differential Gene Expression (`DESeq2`) — Supplementary Table 1 & Fig. 3A
+
+We run `DESeq2` supplying the `scran` size factors directly, using `1A` (Experiment 1 WT) as the reference baseline so all single variants and Experiment 2 genotypes can be compared consistently (as shown in **Figure 3A**), and also extract Experiment 2 contrasts relative to its internal `WA` control for epistasis comparisons.
+
+```{r deseq2-l1}
+# Helper function to run DESeq2 with scran size factors and annotate WormBase IDs
+run_deseq_with_scran <- function(counts, coldata, ref_level, size_factors) {
+  coldata <- copy(coldata)
+  coldata[, Condition := relevel(factor(Condition), ref = ref_level)]
+  
+  dds <- DESeqDataSetFromMatrix(countData = round(counts),
+                                colData   = coldata,
+                                design    = ~ Condition)
+  sizeFactors(dds) <- size_factors
+  dds <- estimateDispersions(dds, fitType = "parametric")
+  dds <- nbinomWaldTest(dds)
+  
+  # Extract all pairwise contrasts vs. reference
+  res_list <- lapply(resultsNames(dds)[-1], function(contrast_name) {
+    dt <- as.data.table(results(dds, name = contrast_name))
+    setnames(dt, paste0(contrast_name, "_", colnames(dt)))
+    dt
+  })
+  res_dt <- Reduce(cbind, res_list)
+  res_dt[, GeneName := rownames(counts)]
+  res_dt[, GeneSymbol := mapIds(org.Ce.eg.db,
+                                keys      = GeneName,
+                                column    = "SYMBOL",
+                                keytype   = "WORMBASE",
+                                multiVals = "first")]
+  list(dds = dds, results = res_dt)
+}
+
+# 1. Primary model referenced to Experiment 1 WT ("1A") -> Supplementary Table 1 & Fig. 3A
+l1_fit_1A  <- run_deseq_with_scran(counts_mat, annots_l1, ref_level = "1A", size_factors = nf_scran)
+results_1A <- l1_fit_1A$results
+fwrite(results_1A, "results/L1_pools/tables/SuppTable1_L1_DE_results_vs_1A.csv")
+
+# 2. Epistasis subset model referenced to Experiment 2 WT ("WA")
+idx_exp2     <- which(annots_l1$Condition %in% c("WA", "SA", "RA", "DA"))
+l1_fit_WA    <- run_deseq_with_scran(counts_mat[, idx_exp2], annots_l1[idx_exp2],
+                                     ref_level = "WA", size_factors = nf_scran[idx_exp2])
+results_exp2 <- l1_fit_WA$results
+fwrite(results_exp2, "results/L1_pools/tables/L1_DoubleMutant_DE_results_vs_WA.csv")
+```
+
+### Figure 3A: Sample Correlation Heatmap Across Variants & Double Mutants
+
+```{r fig3a-heatmap, fig.width=8, fig.height=7}
+# Extract all Condition_<X>_vs_1A_log2FoldChange columns from DESeq2 results
+results_all_DEonly <- subset(results_1A, select = grep("^Condition.*_vs_1A_log2FoldChange$", colnames(results_1A)))
+colnames(results_all_DEonly) <- gsub("Condition_|_log2FoldChange", "", colnames(results_all_DEonly))
+
+# Compute pairwise correlation matrix across genotypes and plot (reproduces Fig. 3A)
+cor_de_matrix <- as.matrix(cor(results_all_DEonly, use = "pairwise.complete.obs"))
+
+pdf("results/L1_pools/figures/Fig3A_Heatmap_L1_DEvs1A.pdf", width = 8, height = 8)
+heatmap(cor_de_matrix, scale = "none")
+dev.off()
+
+# Also render inline in the knitted HTML report
+heatmap(cor_de_matrix, scale = "none")
+```
+
+
+## 4. Per-Transcript Linear Regression Across Variant Functional Severity — Figure 3B, Fig. S2 & Supplementary Table 2
+
+To identify transcripts whose abundance scales monotonically with *in vivo* DAF-18 loss-of-function across Experiment 1 genotypes, we assign each genotype an ordinal **Functional Severity Rank (`0` to `9`)** ordered by empirical penetrance in our L1 survival and vulval assays (`0 = WT [1A]` up to `9 = daf-18(ok480) [2A]`) and fit an ordinary least-squares linear model per transcript:
+`lm(log1p(count) ~ severity_rank)`
+
+```{r severity-linear-regression}
+# Subset Experiment 1 single-mutant samples
+exp1_conditions <- c("1A", "6A", "5A", "10A", "9A", "3A", "8A", "4A", "7A", "2A")
+severity_ranks  <- c("1A" = 0,  # WT
+                     "6A" = 1,  # daf-18[C150G] / PTEN[C105G]
+                     "5A" = 2,  # daf-18[H105L] / PTEN[H61L]
+                     "10A" = 3, # daf-18[Y222D] / PTEN[Y177D]
+                     "9A" = 4,  # daf-18[R218C] / PTEN[R173C]
+                     "3A" = 5,  # daf-18[D68G]  / PTEN[D24G]
+                     "8A" = 6,  # daf-18[C181F] / PTEN[C136F]
+                     "4A" = 7,  # daf-18[N92K]  / PTEN[N48K]
+                     "7A" = 8,  # daf-18[R175Q] / PTEN[R130Q]
+                     "2A" = 9)  # daf-18(ok480) null
+
+idx_exp1       <- which(annots_l1$Condition %in% exp1_conditions)
+mat_norm_exp1  <- mat_norm[, idx_exp1]
+rank_vector    <- as.numeric(severity_ranks[as.character(annots_l1$Condition[idx_exp1])])
+
+# Fit per-transcript linear model on log1p(scran-normalized counts)
+reg_stats <- t(apply(log1p(mat_norm_exp1), 1, function(y) {
+  fit  <- lm(y ~ rank_vector)
+  coef <- summary(fit)$coefficients
+  c(slope   = coef["rank_vector", "Estimate"],
+    t_stat  = coef["rank_vector", "t value"],
+    p_value = coef["rank_vector", "Pr(>|t|)"])
+}))
+
+reg_df <- as.data.table(reg_stats, keep.rownames = "GeneName")
+reg_df[, padj := p.adjust(p_value, method = "BH")]
+reg_df[, GeneSymbol := mapIds(org.Ce.eg.db, keys = GeneName, column = "SYMBOL",
+                              keytype = "WORMBASE", multiVals = "first")]
+
+# Extract Top 100 positively and Top 100 negatively correlated genes -> Supplementary Table 2
+top100_pos  <- reg_df[slope > 0][order(padj)][1:100][, Direction := "Positive"]
+top100_neg  <- reg_df[slope < 0][order(padj)][1:100][, Direction := "Negative"]
+supp_table2 <- rbind(top100_pos, top100_neg)
+
+fwrite(supp_table2, "results/L1_pools/tables/SuppTable2_Top200_Severity_Correlated_Genes.csv")
+```
+
+### Figure 3B & Figure S2: Normalized Expression of Top Correlated Candidate Genes
+
+```{r fig3b-figS2-dotplots, fig.width=7, fig.height=5}
+# Prepare long-format normalized counts for plotting
+mat_norm_t <- as.data.frame(t(mat_norm))
+mat_norm_t$Sample <- rownames(mat_norm_t)
+mat_norm_t <- merge(mat_norm_t, annots_l1, by = "Sample")
+
+# Order variants from highest severity (ok480) to lowest (WT)
+variant_order  <- c("2A", "7A", "4A", "8A", "3A", "9A", "10A", "5A", "6A", "1A")
+variant_labels <- c("ok480", "R175Q", "N92K", "C181F", "D68G", "R218C", "Y222D", "H105L", "C150G", "WT")
+
+plot_variant_counts <- function(gene_id, title_label, bar_color = "red") {
+  ggplot(mat_norm_t, aes(x = Condition, y = .data[[gene_id]])) +
+    geom_dotplot(binaxis = "y", stackdir = "center", dotsize = 0.4, fill = "black") +
+    stat_summary(fun.data = mean_sdl, fun.args = list(mult = 1),
+                 geom = "crossbar", width = 0.3, color = bar_color, linewidth = 0.5) +
+    scale_x_discrete(limits = variant_order, labels = variant_labels) +
+    labs(title = title_label, x = "Variants (High to Low Severity)", y = "Normalized counts") +
+    theme_minimal() +
+    theme(
+      axis.title   = element_text(size = 14),
+      axis.text.x  = element_text(size = 12, face = "bold", angle = 45, hjust = 1),
+      axis.text.y  = element_text(size = 12),
+      plot.title   = element_text(size = 16, face = "bold", hjust = 0.5)
+    )
+}
+
+# Representative genes shown in Figure 3B & Figure S2
+fig3b_genes <- list(
+  list(id = "WBGene00009640", label = "nspc-10",        col = "red"),
+  list(id = "WBGene00008439", label = "mfb-1 / FBXO32", col = "red"),
+  list(id = "WBGene00010425", label = "lpin-1 / LPIN1", col = "red"),
+  list(id = "WBGene00000785", label = "cpr-5 / CTSB",   col = "red"),
+  list(id = "WBGene00020878", label = "T28A11.16",      col = "red"),
+  list(id = "WBGene00011522", label = "srap-1 / MUC16", col = "red"),
+  list(id = "WBGene00001685", label = "gpd-3 / GAPDH",  col = "blue"),
+  list(id = "WBGene00011474", label = "aldo-1 / ALDOC", col = "blue"),
+  list(id = "WBGene00011884", label = "enol-1 / ENO1",  col = "blue"),
+  list(id = "WBGene00019017", label = "bcf-1 / NOTCH3", col = "blue"),
+  list(id = "WBGene00013489", label = "col-42 / MARCO", col = "blue"),
+  list(id = "WBGene00000733", label = "col-160 / MARCO",col = "blue")
+)
+
+for (g in fig3b_genes) {
+  p <- plot_variant_counts(g$id, g$label, g$col)
+  ggsave(paste0("results/L1_pools/figures/Fig3B_S2_", gsub("[^A-Za-z0-9_-]", "_", g$label), ".pdf"),
+         plot = p, width = 7, height = 5)
+}
+```
+
+## 5. Figure 3C: DAF-16 Carbohydrate Metabolism Targets (Hibshman et al., 2017)
+
+```{r fig3c-metabolism-heatmap, fig.width=9, fig.height=10}
+hibshman_genes <- c(
+  "tps-1", "tps-2", "gob-1",                                       # Trehalose synthesis
+  "tre-1", "tre-2", "tre-3", "tre-4", "tre-5",                     # Trehalose degradation
+  "hxk-1", "hxk-2", "hxk-3", "pyk-1", "pyk-2",                     # Glycolysis
+  "gpi-1", "pfk-1.1", "pfk-1.2", "aldo-1", "aldo-2",
+  "gpd-1", "gpd-2", "gpd-3", "gpd-4", "pgk-1", "lpgm-1", "enol-1", # Glycolysis & Gluconeogenesis
+  "pck-1", "pck-2", "pck-3", "pyc-1",                              # Gluconeogenesis
+  "icl-1", "mdh-1", "mdh-2"                                        # Glyoxylate shunt & TCA
+)
+
+daf16_targets <- c("tps-1", "tps-2", "gob-1", "tre-5", "gpi-1", "aldo-2",
+                   "gpd-2", "gpd-3", "pgk-1", "pyc-1", "pck-1", "pck-2",
+                   "mdh-1", "mdh-2", "icl-1")
+
+pathway_map <- c(
+  "tps-1" = "Trehalose synthesis", "tps-2" = "Trehalose synthesis", "gob-1" = "Trehalose synthesis",
+  "tre-1" = "Trehalose degradation", "tre-2" = "Trehalose degradation", "tre-3" = "Trehalose degradation",
+  "tre-4" = "Trehalose degradation", "tre-5" = "Trehalose degradation",
+  "hxk-1" = "Glycolysis", "hxk-2" = "Glycolysis", "hxk-3" = "Glycolysis",
+  "pyk-1" = "Glycolysis", "pyk-2" = "Glycolysis",
+  "gpi-1" = "Glycolysis & Gluconeogenesis", "pfk-1.1" = "Glycolysis & Gluconeogenesis",
+  "pfk-1.2" = "Glycolysis & Gluconeogenesis", "aldo-1" = "Glycolysis & Gluconeogenesis",
+  "aldo-2" = "Glycolysis & Gluconeogenesis", "gpd-1" = "Glycolysis & Gluconeogenesis",
+  "gpd-2" = "Glycolysis & Gluconeogenesis", "gpd-3" = "Glycolysis & Gluconeogenesis",
+  "gpd-4" = "Glycolysis & Gluconeogenesis", "pgk-1" = "Glycolysis & Gluconeogenesis",
+  "lpgm-1" = "Glycolysis & Gluconeogenesis", "enol-1" = "Glycolysis & Gluconeogenesis",
+  "pck-1" = "Gluconeogenesis", "pck-2" = "Gluconeogenesis",
+  "pck-3" = "Gluconeogenesis", "pyc-1" = "Gluconeogenesis",
+  "icl-1" = "Glyoxylate shunt & TCA", "mdh-1" = "Glyoxylate shunt & TCA", "mdh-2" = "Glyoxylate shunt & TCA"
+)
+
+condition_map <- c("2A" = "ok480", "7A" = "R175Q", "4A" = "N92K",
+                   "8A" = "C181F", "3A" = "D68G",  "9A" = "R218C",
+                   "10A" = "Y222D", "5A" = "H105L", "6A" = "C150G")
+severity_order <- unname(condition_map)
+
+metab_res <- results_1A[GeneSymbol %in% hibshman_genes]
+gene_order_found <- hibshman_genes[hibshman_genes %in% metab_res$GeneSymbol]
+
+lfc_cols  <- paste0("Condition_", names(condition_map), "_vs_1A_log2FoldChange")
+padj_cols <- paste0("Condition_", names(condition_map), "_vs_1A_padj")
+
+lfc_mat  <- as.matrix(metab_res[, ..lfc_cols])
+padj_mat <- as.matrix(metab_res[, ..padj_cols])
+rownames(lfc_mat) <- rownames(padj_mat) <- metab_res$GeneSymbol
+colnames(lfc_mat) <- colnames(padj_mat) <- condition_map
+
+lfc_mat  <- lfc_mat[gene_order_found, severity_order]
+padj_mat <- padj_mat[gene_order_found, severity_order]
+
+sig_mat <- ifelse(padj_mat < 0.001, "***",
+           ifelse(padj_mat < 0.01,  "**",
+           ifelse(padj_mat < 0.05,  "*", "")))
+sig_mat[is.na(sig_mat)] <- ""
+
+row_annot <- data.frame(
+  Pathway = pathway_map[gene_order_found],
+  DAF16   = ifelse(gene_order_found %in% daf16_targets, "DAF-16 target", "Other"),
+  row.names = gene_order_found
+)
+
+col_annot <- data.frame(
+  Severity = factor(severity_order, levels = severity_order),
+  row.names = severity_order
+)
+
+ann_colors <- list(
+  Severity = c("ok480" = "#67000d", "R175Q" = "#a50f15", "N92K" = "#cb181d",
+               "C181F" = "#ef3b2c", "D68G"  = "#fc8d59", "R218C" = "#fdbb84",
+               "Y222D" = "#fdd49e", "H105L" = "#d9f0d3", "C150G" = "#a6dba0"),
+  Pathway  = c("Trehalose synthesis" = "#2171b5", "Trehalose degradation" = "#9ecae1",
+               "Glycolysis" = "#f16913", "Glycolysis & Gluconeogenesis" = "#74c476",
+               "Gluconeogenesis" = "#6a51a3", "Glyoxylate shunt & TCA" = "#ffd92f"),
+  DAF16    = c("DAF-16 target" = "#d62728", "Other" = "grey90")
+)
+
+pathway_groups <- unique(pathway_map[gene_order_found])
+gaps_row <- cumsum(sapply(pathway_groups[-length(pathway_groups)], function(p) sum(row_annot$Pathway == p)))
+
+pheatmap(lfc_mat,
+         display_numbers   = sig_mat,
+         number_color      = "black",
+         fontsize_number   = 8,
+         annotation_col    = col_annot,
+         annotation_row    = row_annot,
+         annotation_colors = ann_colors,
+         cluster_rows      = FALSE,
+         cluster_cols      = FALSE,
+         gaps_row          = gaps_row,
+         color             = colorRampPalette(c("#2166ac", "white", "#b2182b"))(100),
+         breaks            = seq(-3, 3, length.out = 101),
+         border_color      = "grey90",
+         fontsize_row      = 10,
+         fontsize_col      = 11,
+         angle_col         = 45,
+         main              = "Figure 3C — DAF-16 Carbohydrate Metabolism Targets",
+         filename          = "results/L1_pools/figures/Fig3C_Carbohydrate_Metabolism_Heatmap.pdf",
+         width = 8, height = 9)
+```
+
+## 6. Transcription Factor Activity Inference (`CelEsT`) — Figure 3D & Figure S3
+
+1. Export `DESeq2` Wald `stat` tables per variant for `CelEsT` v1.1 (487 TFs; Perez et al., 2025).
+2. Plot TF activity volcano plots highlighting **DAF-16** (**Fig. 3D** & **Fig. S3A**).
+
+```{r celest-export-and-plots}
+# 1. Export Wald statistics for CelEsT input
+for (code in names(condition_map)) {
+  var_name <- condition_map[[code]]
+  stat_col <- paste0("Condition_", code, "_vs_1A_stat")
+  out_dt   <- results_1A[, .(GeneName, stat = get(stat_col))]
+  fwrite(out_dt, paste0("results/L1_pools/celest/DE_stat_", var_name, "_L1.txt"), sep = "\t")
+}
+
+# 2. Plot CelEsT TF activity volcano plots (requires CelEsT output files in results/L1_pools/celest/)
+pal <- rev(colorRampPalette(c("grey", "red"))(100))
+
+for (var_name in severity_order) {
+  celest_file <- paste0("results/L1_pools/celest/TFactivities_fromDE_", var_name, "_L1.txt")
+  if (file.exists(celest_file)) {
+    tf_dt <- fread(celest_file)
+    pt_cols <- pal[as.numeric(cut(tf_dt$Pval, breaks = 100))]
+    
+    p_tf <- ggplot(tf_dt, aes(x = Score, y = -log10(Pval), label = Gene_name)) +
+      geom_point(color = pt_cols, alpha = 0.75, size = 2) +
+      geom_vline(xintercept = 0, linetype = "dashed", color = "grey50") +
+      geom_label_repel(size = 2.5, max.overlaps = 35,
+                       aes(color = ifelse(Gene_name == "daf-16", "blue", "black")),
+                       show.legend = FALSE) +
+      scale_color_identity() +
+      labs(title = paste("TF Activity —", var_name),
+           x = "TF Activity Score (CelEsT)",
+           y = expression(-log[10](p-value))) +
+      theme_classic()
+    
+    ggsave(paste0("results/L1_pools/figures/Fig3D_S3A_CelEsT_", var_name, ".pdf"),
+           plot = p_tf, width = 5, height = 4.5)
+  }
+}
+```
+
+## 7. Session Information
+
+```{r session-info}
+sessionInfo()
+```

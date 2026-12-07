@@ -1,0 +1,411 @@
+---
+title: "02 — Single-Worm Adult RNA-seq Analysis (Interindividual Variability)"
+author: "Aristizábal-Corrales & Velázquez-Mudarra et al."
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    theme: flatly
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+
+library(data.table)
+library(dplyr)
+library(tidyr)
+library(tibble)
+library(reshape2)
+library(readxl)
+library(rhdf5)
+library(Matrix)
+library(scran)
+library(DESeq2)
+library(org.Ce.eg.db)
+library(AnnotationDbi)
+library(ggplot2)
+library(ggrepel)
+library(cowplot)
+library(corrplot)
+library(dendextend)
+library(pheatmap)
+library(readr)
+
+"%!in%" <- function(x, y) !("%in%"(x, y))
+theme_set(theme_cowplot())
+
+dir.create("results/SingleWorm/figures", recursive = TRUE, showWarnings = FALSE)
+dir.create("results/SingleWorm/tables",  recursive = TRUE, showWarnings = FALSE)
+```
+
+## 1. Data Loading, Quality Control & `scran` Normalization
+
+We analyze 90 individual day-1 adult hermaphrodites of isogenic strain CER751 (*cdc-25.1[S46F]; daf-18[R175Q]*) picked across three phenotypic classes: **Healthy (`H`, n = 30)**, **Protruding vulva (`P` / Pvl, n = 30)**, and **Ruptured vulva (`R` / Rup, n = 30)**.
+
+```{r load-and-qc-single-worm}
+# Load raw gene-level counts and remove rRNA gene rrn-3.1 (WBGene00004622)
+df <- fread("data/counts.csv")
+df <- df[GeneName != "WBGene00004622"]
+
+annots <- fread("data/sample_annotations.csv")
+annots[, `:=`(
+  Technical_replicate  = factor(Technical_replicate),
+  Biological_replicate = factor(Biological_replicate),
+  Condition            = factor(Condition)
+)]
+
+# Subset single-worm adult conditions (H, P, R) and exclude failed library H_22
+df <- merge(df, annots, by = "Basename")
+df <- df[Sample != "H_22" & Condition %in% c("H", "P", "R")]
+
+# Reshape endogenous counts and ERCC spike-ins into matrices
+counts_all <- acast(df[!grepl("^ERCC", GeneName)], GeneName ~ Sample, value.var = "Count", fun.aggregate = sum, fill = 0)
+ercc_all   <- acast(df[grepl("^ERCC", GeneName)],  GeneName ~ Sample, value.var = "Count", fun.aggregate = sum, fill = 0)
+
+# Sample QC: Library size > median/10 & positive endogenous mRNA fraction
+count_thresh <- median(colSums(counts_all)) / 10
+mRNA_content <- colSums(counts_all) / (colSums(counts_all) + colSums(ercc_all))
+
+keep_samples <- colSums(counts_all) > count_thresh & mRNA_content > 0
+counts_all   <- counts_all[, keep_samples]
+
+# Gene QC: Retain transcripts with >= 5 counts in > 50% of samples (15,798 whole-transcriptome genes)
+keep_genes <- rowMeans(counts_all >= 5) > 0.5
+counts_all <- counts_all[keep_genes, ]
+
+annots_unique <- annots[!duplicated(Sample)]
+annots_sw     <- annots_unique[match(colnames(counts_all), Sample)]
+
+cat("Retained single-worm samples:", ncol(counts_all),
+    "| Whole-transcriptome genes:", nrow(counts_all), "\n")
+
+# Compute scran pooling size factors and normalized expression matrix
+nf_scran <- calculateSumFactors(counts_all)
+mat_norm <- sweep(counts_all, 2, nf_scran, "/")
+```
+
+## 2. Germline Gene Filtering via WormSeq Atlas — Supplementary Table 3
+
+To eliminate confounding transcriptomic variation driven by differences in germ cell proliferation/composition across individuals, we identify germline-expressed genes using the whole-body adult *C. elegans* scRNA-seq atlas (Ghaddar et al., 2023; `cds_baseline_post_sub.h5ad`) and benchmark our 5% vs. 10% detection thresholds against independent germline catalogs (Wang et al., 2009; Ortiz et al., 2014; Tzur et al., 2018).
+
+```{r wormseq-germline-filter}
+h5ad_path <- "data/Wormseq_Ghaddar2023/cds_baseline_post_sub.h5ad"
+
+# 1. Read cell type annotations and sparse expression matrix from .h5ad
+gene_names <- h5read(h5ad_path, "var/_index")
+ct_cats    <- h5read(h5ad_path, "obs/assigned_cell_type/categories")
+ct_codes   <- h5read(h5ad_path, "obs/assigned_cell_type/codes")
+cell_types <- ct_cats[ct_codes + 1]
+
+expr_sparse <- sparseMatrix(
+  i = h5read(h5ad_path, "X/indices") + 1,
+  p = h5read(h5ad_path, "X/indptr"),
+  x = as.numeric(h5read(h5ad_path, "X/data")),
+  dims = c(length(cell_types), length(gene_names)),
+  dimnames = list(NULL, gene_names)
+)
+
+# 2. Define the 9 germline cell clusters in WormSeq
+germline_clusters <- c(
+  "Mitotic germ cells", "Meiotic germ cells", "Apoptotic germ cells",
+  "Differentiated germ", "Oocytes", "Spermatocytes",
+  "Spermatids", "Mature sperm", "Syncitial pachytene spermatocytes"
+)
+
+germline_idx <- which(cell_types %in% germline_clusters)
+germline_pct <- colSums(expr_sparse[germline_idx, ] > 0) / length(germline_idx)
+
+# Identify genes expressed in somatic clusters
+somatic_idx       <- which(cell_types %!in% germline_clusters)
+somatic_expressed <- colnames(expr_sparse)[colSums(expr_sparse[somatic_idx, ] > 0) > 0]
+
+# 3. Apply >5% germline expression cutoff (yields 5,747 germline genes & 9,535 somatic genes in our data)
+germline_genes_5pct     <- colnames(expr_sparse)[germline_pct > 0.05]
+somatic_only_genes_5pct <- setdiff(somatic_expressed, germline_genes_5pct)
+somatic_genes_in_data   <- intersect(rownames(counts_all), somatic_only_genes_5pct)
+
+# Also record >10% threshold for PCA robustness sensitivity check
+germline_genes_10pct   <- colnames(expr_sparse)[germline_pct > 0.10]
+somatic_genes_10pct    <- intersect(rownames(counts_all), setdiff(somatic_expressed, germline_genes_10pct))
+
+cat("Germline genes (>5% cutoff):", length(germline_genes_5pct), "\n")
+cat("Somatic-only genes in RNA-seq dataset:", length(somatic_genes_in_data), "\n")
+
+# Export Supplementary Table 3 (Germline and Somatic gene sets)
+supp_table3 <- data.table(
+  WBGeneID = rownames(counts_all),
+  GeneSymbol = mapIds(org.Ce.eg.db, keys = rownames(counts_all), column = "SYMBOL",
+                      keytype = "WORMBASE", multiVals = "first"),
+  Classification = ifelse(rownames(counts_all) %in% germline_genes_5pct, "Germline_Filtered",
+                   ifelse(rownames(counts_all) %in% somatic_genes_in_data, "Somatic_Retained", "Unassigned_LowAtlas"))
+)
+fwrite(supp_table3, "results/SingleWorm/tables/SuppTable3_Somatic_and_Germline_GeneSets.csv")
+```
+
+### Benchmark of Germline Cutoff Against Independent Datasets (Ortiz 2014, Wang 2009, Tzur 2018)
+
+```{r benchmark-germline-catalogs}
+# Load Ortiz et al. (2014) gonad transcriptome
+ortiz_raw <- read_excel("data/CellTypeDatasets/Ortiz_2014_tables1.xlsx", skip = 2, col_names = FALSE)
+ortiz_ids <- unique(na.omit(ortiz_raw[[11]][grepl("^WBGene", ortiz_raw[[11]])]))
+
+# Load Wang et al. (2009) dissected gonad SAGE genes and map Sequence Name -> WBGeneID
+wb_map <- fread("data/Wormbase_Gene_Annotation.txt")[, .(seq = `Sequence Name`, id = `WormBase Gene ID`)]
+wang_raw <- read_excel("data/CellTypeDatasets/Wang2009_S1_germline_all.xls", skip = 3, col_names = FALSE)
+wang_ids <- unique(na.omit(wb_map[seq %in% trimws(wang_raw[[1]]), id]))
+
+# Load Tzur et al. (2018) hermaphrodite germline genes
+tzur_shared <- read_excel("data/CellTypeDatasets/Tzur2018_S11_Table.xlsx", sheet = "Hermaphrodite male shared genes")
+tzur_herm   <- read_excel("data/CellTypeDatasets/Tzur2018_S11_Table.xlsx", sheet = "Hermaphrodite specific")
+tzur_ids    <- unique(na.omit(as.character(c(tzur_shared$wbgene, tzur_herm$wbgene))))
+
+benchmark_dt <- data.table(
+  Dataset       = c("Wang et al. (2009)", "Ortiz et al. (2014)", "Tzur et al. (2018)"),
+  Catalog_Size  = c(length(wang_ids), length(ortiz_ids), length(tzur_ids)),
+  Overlap_5pct  = c(length(intersect(germline_genes_5pct, wang_ids)),
+                    length(intersect(germline_genes_5pct, ortiz_ids)),
+                    length(intersect(germline_genes_5pct, tzur_ids)))
+)
+benchmark_dt[, Capture_Pct := round(Overlap_5pct / Catalog_Size * 100, 1)]
+print(benchmark_dt)
+```
+
+## 3. Unsupervised Clustering & PCA: Whole Transcriptome vs. Somatic-Only — Figures 5B, 5C & S6
+
+```{r fig5b-5c-S6-clustering-pca, fig.width=10, fig.height=7}
+condition_colors <- c("H" = "#2ca02c", "P" = "#9467bd", "R" = "#ff7f0e") # Green, Purple, Orange
+condition_labels <- c("H" = "Healthy", "P" = "Pvl",     "R" = "Rup")
+sample_colors    <- condition_colors[as.character(annots_sw$Condition)]
+
+mat_norm_somatic <- mat_norm[somatic_genes_in_data, ]
+
+# Helper function to plot dendrogram & pairwise correlation heatmap (Fig. 5B & Fig. S6)
+plot_clustering_and_cor <- function(expr_mat, prefix, title_label) {
+  cor_mat <- cor(log(expr_mat + 0.5), method = "pearson")
+  hc      <- hclust(as.dist(1 - cor_mat), method = "ward.D2")
+  dend    <- as.dendrogram(hc)
+  labels_colors(dend) <- sample_colors[order.dendrogram(dend)]
+  
+  # Dendrogram (Figure 5B)
+  pdf(paste0("results/SingleWorm/figures/", prefix, "_Dendrogram.pdf"), width = 12, height = 6)
+  par(mar = c(8, 4, 4, 2))
+  plot(dend, ylab = "Height (1 - r)", main = title_label)
+  legend("top", legend = condition_labels, fill = condition_colors,
+         border = NA, bty = "n", horiz = TRUE, inset = -0.05, xpd = TRUE)
+  dev.off()
+  
+  # Correlation Heatmap (Figure S6)
+  pdf(paste0("results/SingleWorm/figures/", prefix, "_CorrelationHeatmap.pdf"), width = 10, height = 10)
+  corrplot(cor_mat, order = "hclust", hclust.method = "ward.D2",
+           addrect = 3, is.corr = FALSE,
+           tl.col = sample_colors[hc$order], tl.cex = 0.7,
+           title = title_label, mar = c(0, 0, 2, 0))
+  dev.off()
+}
+
+# Generate Figure 5B (top & bottom) and Figure S6 (a & b)
+plot_clustering_and_cor(mat_norm,         "Fig5B_S6a_WholeTranscriptome", "Whole Transcriptome (15,798 genes)")
+plot_clustering_and_cor(mat_norm_somatic, "Fig5B_S6b_SomaticOnly",        "Somatic-Only Transcriptome (9,535 genes)")
+
+# Figure 5C: PCA on Somatic-Only Genes (5% threshold)
+pca_sw <- prcomp(log(t(mat_norm_somatic) + 0.5), center = TRUE, scale. = TRUE)
+ve     <- round(100 * pca_sw$sdev^2 / sum(pca_sw$sdev^2), 2)
+
+pca_dt <- as.data.table(pca_sw$x)[, Sample := colnames(mat_norm_somatic)]
+pca_dt <- merge(pca_dt, annots_sw, by = "Sample")
+
+p_pca <- ggplot(pca_dt, aes(PC1, PC2, color = Condition)) +
+  geom_point(size = 2.8, alpha = 0.9) +
+  stat_ellipse(level = 0.95) +
+  scale_color_manual(values = condition_colors, labels = condition_labels) +
+  labs(title = "Figure 5C — PCA of Somatic-Only Transcriptome (9,535 genes)",
+       x = paste0("PC1 (", ve[1], "%)"),
+       y = paste0("PC2 (", ve[2], "%)")) +
+  theme_classic()
+
+ggsave("results/SingleWorm/figures/Fig5C_Somatic_PCA.pdf", plot = p_pca, width = 7, height = 5.5)
+```
+
+## 4. Differential Expression (`DESeq2`) on Whole & Somatic Transcriptomes — Supplementary Table 4A & Figure S5
+
+```{r deseq2-single-worm}
+run_sw_deseq <- function(count_mat, coldata, sf) {
+  dds <- DESeqDataSetFromMatrix(countData = round(count_mat),
+                                colData   = coldata,
+                                design    = ~ Condition)
+  sizeFactors(dds) <- sf
+  dds <- estimateDispersions(dds, fitType = "parametric")
+  dds <- nbinomWaldTest(dds)
+  
+  res_list <- lapply(resultsNames(dds)[-1], function(cn) {
+    dt <- as.data.table(results(dds, name = cn))
+    setnames(dt, paste0(cn, "_", colnames(dt)))
+    dt
+  })
+  res_dt <- Reduce(cbind, res_list)
+  res_dt[, GeneName := rownames(count_mat)]
+  res_dt[, GeneSymbol := mapIds(org.Ce.eg.db, keys = GeneName, column = "SYMBOL",
+                                keytype = "WORMBASE", multiVals = "first")]
+  list(dds = dds, results = res_dt)
+}
+
+# Whole-transcriptome DE (used for Figure S5a TEA comparison)
+sw_all_fit <- run_sw_deseq(counts_all, annots_sw, nf_scran)
+results_all <- sw_all_fit$results
+
+# Somatic-only DE (9,535 genes -> Supplementary Table 4A & Figure S5b)
+counts_somatic <- counts_all[somatic_genes_in_data, ]
+sw_som_fit     <- run_sw_deseq(counts_somatic, annots_sw, nf_scran)
+dds_somatic    <- sw_som_fit$dds
+results_somatic <- sw_som_fit$results
+
+fwrite(results_somatic, "results/SingleWorm/tables/SuppTable4A_SingleWorm_Somatic_DE.csv")
+
+# Shared somatic DE genes across both Rup vs. Healthy and Pvl vs. Healthy (2,648 genes)
+de_R_som <- results_somatic[Condition_R_vs_H_padj < 0.05]
+de_P_som <- results_somatic[Condition_P_vs_H_padj < 0.05]
+shared_2648 <- intersect(de_R_som$GeneName, de_P_som$GeneName)
+
+cat("Somatic DE genes — Rup vs Healthy:", nrow(de_R_som),
+    "| Pvl vs Healthy:", nrow(de_P_som),
+    "| Shared intersection:", length(shared_2648), "\n")
+```
+
+### Figure S5: WormBase Tissue Enrichment Analysis (TEA) Bubble Plots
+
+```{r figS5-tea-plots}
+plot_enrichment <- function(file_path, title, top_n = 20, qval_threshold = 0.05) {
+  if (!file.exists(file_path)) return(NULL)
+  df <- read_tsv(file_path, show_col_types = FALSE)
+  colnames(df) <- c("Term", "Expected", "Observed", "FoldChange", "Pvalue", "Qvalue")
+  df$Term_clean <- gsub("\\s+(WBbt|GO):\\d+$", "", df$Term)
+  
+  df_sig <- df %>%
+    filter(Qvalue < qval_threshold) %>%
+    arrange(Qvalue) %>%
+    head(top_n) %>%
+    mutate(log10q = -log10(Qvalue + 1e-300),
+           Term_clean = factor(Term_clean, levels = Term_clean[order(log10q)]))
+  
+  ggplot(df_sig, aes(x = log10q, y = Term_clean, color = FoldChange, size = Observed)) +
+    geom_point() +
+    scale_color_gradient(low = "blue", high = "red", name = "Fold\nChange") +
+    scale_size_continuous(name = "Observed\ngenes") +
+    labs(title = title, x = expression(-log[10](q~value)), y = "") +
+    theme_bw()
+}
+
+# Plot WormBase TEA outputs comparing whole-transcriptome vs. somatic-filtered shared DE sets
+p_tea_all <- plot_enrichment("data/Enrichment_Wormbase/TEA_AllGenes_common_Bst_Pvl_SingleW.txt",
+                             "Fig. S5a — TEA Whole Transcriptome DE")
+p_tea_som <- plot_enrichment("data/Enrichment_Wormbase/TEA_somatic_DE_both_R_P.txt",
+                             "Fig. S5b — TEA Somatic-Only DE")
+
+if (!is.null(p_tea_all)) ggsave("results/SingleWorm/figures/FigS5a_TEA_WholeTranscriptome.pdf", p_tea_all, width = 8, height = 6)
+if (!is.null(p_tea_som)) ggsave("results/SingleWorm/figures/FigS5b_TEA_SomaticOnly.pdf",        p_tea_som, width = 8, height = 6)
+```
+
+## 5. Core 354-Gene Signature & Progressive Expression Heatmaps — Figures 5D, 5E, S7 & Supplementary Table 4B
+
+We select the top 200 most significant DE somatic genes (`padj < 0.05`, ranked by adjusted $p$-value) independently from **Rup vs. Healthy** and **Pvl vs. Healthy**, and take their **union** (`200 + 200 - 46 overlapping = 354 unique genes`). We then identify subsets showing strict monotonic progression across phenotypic severity (`Healthy < Pvl < Rup` and `Healthy > Pvl > Rup`).
+
+```{r fig5d-5e-S7-heatmaps}
+# 1. Union of Top 200 DE somatic genes per contrast -> 354 core genes (Fig. 5D, Supp. Table 4B)
+top200_R <- de_R_som[order(Condition_R_vs_H_padj)][1:200, GeneName]
+top200_P <- de_P_som[order(Condition_P_vs_H_padj)][1:200, GeneName]
+core_354 <- union(top200_R, top200_P)
+
+cat("Top 200 Rup U Top 200 Pvl =", length(core_354),
+    "unique genes (overlap =", length(intersect(top200_R, top200_P)), ")\n")
+
+# 2. Identify genes with monotonic mean expression across H, P, R (Fig. S7 & Fig. 5E)
+norm_som_df <- as.data.frame(mat_norm_somatic[core_354, ])
+means_dt <- data.table(
+  GeneName = core_354,
+  mean_H   = rowMeans(norm_som_df[, annots_sw$Condition == "H"]),
+  mean_P   = rowMeans(norm_som_df[, annots_sw$Condition == "P"]),
+  mean_R   = rowMeans(norm_som_df[, annots_sw$Condition == "R"])
+)
+
+genes_prog_up   <- means_dt[mean_H < mean_P & mean_P < mean_R, GeneName] # Progressive upregulation (Fig. S7a)
+genes_prog_down <- means_dt[mean_H > mean_P & mean_P > mean_R, GeneName] # Progressive downregulation (Fig. S7b)
+
+# Top 50 progressively upregulated genes ranked by mean adjusted p-value across Rup and Pvl (Fig. 5E)
+top50_prog_up <- results_somatic[GeneName %in% genes_prog_up][
+  , mean_padj := (Condition_R_vs_H_padj + Condition_P_vs_H_padj) / 2
+][order(mean_padj)][1:50, GeneName]
+
+# Export Supplementary Table 4B
+supp_table4b <- results_somatic[GeneName %in% core_354][, `:=`(
+  In_Top200_Rup = GeneName %in% top200_R,
+  In_Top200_Pvl = GeneName %in% top200_P,
+  Trajectory    = ifelse(GeneName %in% genes_prog_up,   "H < P < R",
+                  ifelse(GeneName %in% genes_prog_down, "H > P > R", "Non-monotonic"))
+)][order(Condition_R_vs_H_padj)]
+
+fwrite(supp_table4b, "results/SingleWorm/tables/SuppTable4B_Core354_Somatic_Genes.csv")
+
+# 3. Helper to build z-scored log1p(normalized counts) matrix and save heatmaps
+build_z_matrix <- function(gene_ids) {
+  sub_mat <- log1p(mat_norm_somatic[gene_ids, , drop = FALSE])
+  syms    <- results_somatic[match(gene_ids, GeneName), GeneSymbol]
+  rownames(sub_mat) <- ifelse(is.na(syms) | syms == "", gene_ids, syms)
+  t(scale(t(sub_mat)))
+}
+
+col_annot_sw <- data.frame(
+  Phenotype = factor(condition_labels[as.character(annots_sw$Condition)],
+                     levels = c("Healthy", "Pvl", "Rup")),
+  row.names = colnames(mat_norm_somatic)
+)
+ann_colors_sw <- list(Phenotype = c("Healthy" = "#2ca02c", "Pvl" = "#9467bd", "Rup" = "#ff7f0e"))
+
+# Figure 5D: 354 Core Somatic DE Genes
+pheatmap(build_z_matrix(core_354),
+         annotation_col    = col_annot_sw,
+         annotation_colors = ann_colors_sw,
+         show_rownames     = FALSE,
+         show_colnames     = FALSE,
+         main              = "Figure 5D — Core 354 Somatic DE Genes",
+         filename          = "results/SingleWorm/figures/Fig5D_Core354_Heatmap.pdf",
+         width = 10, height = 8)
+
+# Figure S7a: Progressively Upregulated Genes (H < P < R)
+pheatmap(build_z_matrix(genes_prog_up),
+         annotation_col    = col_annot_sw,
+         annotation_colors = ann_colors_sw,
+         show_rownames     = FALSE,
+         show_colnames     = FALSE,
+         main              = paste0("Figure S7a — Progressively Upregulated (H < P < R, n = ", length(genes_prog_up), ")"),
+         filename          = "results/SingleWorm/figures/FigS7a_Progressive_Up_Heatmap.pdf",
+         width = 10, height = 8)
+
+# Figure S7b: Progressively Downregulated Genes (H > P > R)
+pheatmap(build_z_matrix(genes_prog_down),
+         annotation_col    = col_annot_sw,
+         annotation_colors = ann_colors_sw,
+         show_rownames     = TRUE,
+         show_colnames     = FALSE,
+         fontsize_row      = 8,
+         main              = paste0("Figure S7b — Progressively Downregulated (H > P > R, n = ", length(genes_prog_down), ")"),
+         filename          = "results/SingleWorm/figures/FigS7b_Progressive_Down_Heatmap.pdf",
+         width = 10, height = 6)
+
+# Figure 5E: Top 50 Progressively Upregulated Genes
+pheatmap(build_z_matrix(top50_prog_up),
+         annotation_col    = col_annot_sw,
+         annotation_colors = ann_colors_sw,
+         show_rownames     = TRUE,
+         show_colnames     = FALSE,
+         fontsize_row      = 7,
+         main              = "Figure 5E — Top 50 Progressively Upregulated Somatic Genes",
+         filename          = "results/SingleWorm/figures/Fig5E_Top50_Progressive_Up_Heatmap.pdf",
+         width = 10, height = 8)
+```
+
+## 6. Session Information
+
+```{r session-info}
+sessionInfo()
+```
