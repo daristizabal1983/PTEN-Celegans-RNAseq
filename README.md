@@ -44,3 +44,22 @@ This repository contains the reproducible R Markdown pipelines and knitted HTML 
     ├── counts.csv                           # [External download — see Data Availability below]
     └── Wormseq_Ghaddar2023/
         └── cds_baseline_post_sub.h5ad       # [External download — see Data Availability below]
+
+Data Availability & Setup
+Because the processed gene count matrix (292 MB) and single-cell reference atlas (1.88 GB) exceed GitHub's file size limit, please download them into data/ before re-running the .Rmd scripts:
+
+Raw Sequencing Reads (FASTQ):
+
+Deposited at the NCBI Sequence Read Archive (SRA) under BioProject accession PRJNA1505187.
+
+Processed Gene Count Matrix (data/counts.csv):
+
+Paired-end reads were aligned to C. elegans WormBase release WS265 using STAR v2.6.0c and quantified with featureCounts v2.0.0.
+
+Download counts.csv.zip from Zenodo (https://doi.org/10.5281/zenodo.[INSERT-COUNTS-ZENODO-DOI]), unzip it, and place counts.csv at data/counts.csv.
+
+Adult C. elegans scRNA-seq Reference Atlas (data/Wormseq_Ghaddar2023/cds_baseline_post_sub.h5ad):
+
+Required only for Script 02 (02_SingleWorm_Adult_RNAseq_Analysis.Rmd).
+
+Download cds_baseline_post_sub.h5ad from WormSeq (Ghaddar et al., Science Advances, 2023) and place it at data/Wormseq_Ghaddar2023/cds_baseline_post_sub.h5ad.
