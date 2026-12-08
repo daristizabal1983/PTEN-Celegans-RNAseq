@@ -11,12 +11,12 @@ This repository contains the reproducible R Markdown pipelines and knitted HTML 
 
 1. **L1 Starved Pools RNA-seq (`01_L1_Pools_RNAseq_Analysis.Rmd`):**
    - Transcriptomic profiling of ~45-worm L1-arrested pools across eight CRISPR-edited *daf-18/PTEN* missense variants (*D68G*, *N92K*, *H105L*, *C150G*, *R175Q*, *C181F*, *R218C*, *Y222D*), the *daf-18(ok480)* null allele, wild-type N2 controls, and *cdc-25.1[S46F]; daf-18[R175Q]* double mutants.
-   - Generates **Figure 3A–D**, **Figure S2**, **Figure S3**, **Supplementary Table 2**, and **Supplementary Table 3**.
+   - Generates **Figure 3A–D**, **Figure S3**, **Figure S4**, **Supplementary Table 2**, and **Supplementary Table 3**.
 
 2. **Single-Worm Adult RNA-seq (`02_SingleWorm_Adult_RNAseq_Analysis.Rmd`):**
    - Low-input single-worm transcriptomics of 90 isogenic day-1 adult *cdc-25.1[S46F]; daf-18[R175Q]* hermaphrodites stratified by phenotypic outcome (**Healthy**, **Pvl** [protruding vulva], and **Rup** [ruptured vulva]; *n* = 30 per class).
    - Filters germline-expressed transcripts using the adult *C. elegans* scRNA-seq atlas (Ghaddar et al., 2023) to isolate somatic transcriptional signatures associated to interindividual variability.
-   - Generates **Figure 5B–E**, **Figure S5**, **Figure S6**, **Figure S7**, **Supplementary Table 4**, and **Supplementary Table 4**.
+   - Generates **Figure 5B–E**, **Figure S5**, **Figure S6**, **Figure S7**, **Supplementary Table 4**, and **Supplementary Table 5**.
 
 ---
 
