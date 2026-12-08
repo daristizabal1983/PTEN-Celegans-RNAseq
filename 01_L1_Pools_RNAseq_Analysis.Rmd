@@ -109,7 +109,7 @@ cat("Pearson correlation (log2 scran vs. log2 ERCC size factors): r =",
     round(cor(log2(nf_scran), log2(nf_spike)), 3), "\n")
 ```
 
-## 3. Differential Gene Expression (`DESeq2`) — Supplementary Table 1 & Fig. 3A
+## 3. Differential Gene Expression (`DESeq2`) — Supplementary Table 2 & Fig. 3A
 
 We run `DESeq2` supplying the `scran` size factors directly, using `1A` (Experiment 1 WT) as the reference baseline so all single variants and Experiment 2 genotypes can be compared consistently (as shown in **Figure 3A**), and also extract Experiment 2 contrasts relative to its internal `WA` control for epistasis comparisons.
 
@@ -174,7 +174,7 @@ heatmap(cor_de_matrix, scale = "none")
 ```
 
 
-## 4. Per-Transcript Linear Regression Across Variant Functional Severity — Figure 3B, Fig. S2 & Supplementary Table 2
+## 4. Per-Transcript Linear Regression Across Variant Functional Severity — Figure 3B, Fig. S3 & Supplementary Table 3
 
 To identify transcripts whose abundance scales monotonically with *in vivo* DAF-18 loss-of-function across Experiment 1 genotypes, we assign each genotype an ordinal **Functional Severity Rank (`0` to `9`)** ordered by empirical penetrance in our L1 survival and vulval assays (`0 = WT [1A]` up to `9 = daf-18(ok480) [2A]`) and fit an ordinary least-squares linear model per transcript:
 `lm(log1p(count) ~ severity_rank)`
@@ -211,17 +211,17 @@ reg_df[, padj := p.adjust(p_value, method = "BH")]
 reg_df[, GeneSymbol := mapIds(org.Ce.eg.db, keys = GeneName, column = "SYMBOL",
                               keytype = "WORMBASE", multiVals = "first")]
 
-# Extract Top 100 positively and Top 100 negatively correlated genes -> Supplementary Table 2
+# Extract Top 100 positively and Top 100 negatively correlated genes -> Supplementary Table 3
 top100_pos  <- reg_df[slope > 0][order(padj)][1:100][, Direction := "Positive"]
 top100_neg  <- reg_df[slope < 0][order(padj)][1:100][, Direction := "Negative"]
-supp_table2 <- rbind(top100_pos, top100_neg)
+supp_table3 <- rbind(top100_pos, top100_neg)
 
-fwrite(supp_table2, "results/L1_pools/tables/SuppTable2_Top200_Severity_Correlated_Genes.csv")
+fwrite(supp_table3, "results/L1_pools/tables/SuppTable3_Top200_Severity_Correlated_Genes.csv")
 ```
 
-### Figure 3B & Figure S2: Normalized Expression of Top Correlated Candidate Genes
+### Figure 3B & Figure S3: Normalized Expression of Top Correlated Candidate Genes
 
-```{r fig3b-figS2-dotplots, fig.width=7, fig.height=5}
+```{r fig3b-figS3-dotplots, fig.width=7, fig.height=5}
 # Prepare long-format normalized counts for plotting
 mat_norm_t <- as.data.frame(t(mat_norm))
 mat_norm_t$Sample <- rownames(mat_norm_t)
@@ -247,7 +247,7 @@ plot_variant_counts <- function(gene_id, title_label, bar_color = "red") {
     )
 }
 
-# Representative genes shown in Figure 3B & Figure S2
+# Representative genes shown in Figure 3B & Figure S3
 fig3b_genes <- list(
   list(id = "WBGene00009640", label = "nspc-10",        col = "red"),
   list(id = "WBGene00008439", label = "mfb-1 / FBXO32", col = "red"),
@@ -265,7 +265,7 @@ fig3b_genes <- list(
 
 for (g in fig3b_genes) {
   p <- plot_variant_counts(g$id, g$label, g$col)
-  ggsave(paste0("results/L1_pools/figures/Fig3B_S2_", gsub("[^A-Za-z0-9_-]", "_", g$label), ".pdf"),
+  ggsave(paste0("results/L1_pools/figures/Fig3B_S3_", gsub("[^A-Za-z0-9_-]", "_", g$label), ".pdf"),
          plot = p, width = 7, height = 5)
 }
 ```
@@ -373,10 +373,10 @@ pheatmap(lfc_mat,
          width = 8, height = 9)
 ```
 
-## 6. Transcription Factor Activity Inference (`CelEsT`) — Figure 3D & Figure S3
+## 6. Transcription Factor Activity Inference (`CelEsT`) — Figure 3D & Figure S4
 
 1. Export `DESeq2` Wald `stat` tables per variant for `CelEsT` v1.1 (487 TFs; Perez et al., 2025).
-2. Plot TF activity volcano plots highlighting **DAF-16** (**Fig. 3D** & **Fig. S3A**).
+2. Plot TF activity volcano plots highlighting **DAF-16** (**Fig. 3D** & **Fig. S4A**).
 
 ```{r celest-export-and-plots}
 # 1. Export Wald statistics for CelEsT input
@@ -408,7 +408,7 @@ for (var_name in severity_order) {
            y = expression(-log[10](p-value))) +
       theme_classic()
     
-    ggsave(paste0("results/L1_pools/figures/Fig3D_S3A_CelEsT_", var_name, ".pdf"),
+    ggsave(paste0("results/L1_pools/figures/Fig3D_S4A_CelEsT_", var_name, ".pdf"),
            plot = p_tf, width = 5, height = 4.5)
   }
 }

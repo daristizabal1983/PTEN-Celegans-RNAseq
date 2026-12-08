@@ -85,7 +85,7 @@ nf_scran <- calculateSumFactors(counts_all)
 mat_norm <- sweep(counts_all, 2, nf_scran, "/")
 ```
 
-## 2. Germline Gene Filtering via WormSeq Atlas — Supplementary Table 3
+## 2. Germline Gene Filtering via WormSeq Atlas — Supplementary Table 4
 
 To eliminate confounding transcriptomic variation driven by differences in germ cell proliferation/composition across individuals, we identify germline-expressed genes using the whole-body adult *C. elegans* scRNA-seq atlas (Ghaddar et al., 2023; `cds_baseline_post_sub.h5ad`) and benchmark our 5% vs. 10% detection thresholds against independent germline catalogs (Wang et al., 2009; Ortiz et al., 2014; Tzur et al., 2018).
 
@@ -140,7 +140,7 @@ supp_table3 <- data.table(
   Classification = ifelse(rownames(counts_all) %in% germline_genes_5pct, "Germline_Filtered",
                    ifelse(rownames(counts_all) %in% somatic_genes_in_data, "Somatic_Retained", "Unassigned_LowAtlas"))
 )
-fwrite(supp_table3, "results/SingleWorm/tables/SuppTable3_Somatic_and_Germline_GeneSets.csv")
+fwrite(supp_table3, "results/SingleWorm/tables/SuppTable4_Somatic_and_Germline_GeneSets.csv")
 ```
 
 ### Benchmark of Germline Cutoff Against Independent Datasets (Ortiz 2014, Wang 2009, Tzur 2018)
@@ -227,7 +227,7 @@ p_pca <- ggplot(pca_dt, aes(PC1, PC2, color = Condition)) +
 ggsave("results/SingleWorm/figures/Fig5C_Somatic_PCA.pdf", plot = p_pca, width = 7, height = 5.5)
 ```
 
-## 4. Differential Expression (`DESeq2`) on Whole & Somatic Transcriptomes — Supplementary Table 4A & Figure S5
+## 4. Differential Expression (`DESeq2`) on Whole & Somatic Transcriptomes — Supplementary Table 5A & Figure S5
 
 ```{r deseq2-single-worm}
 run_sw_deseq <- function(count_mat, coldata, sf) {
@@ -260,7 +260,7 @@ sw_som_fit     <- run_sw_deseq(counts_somatic, annots_sw, nf_scran)
 dds_somatic    <- sw_som_fit$dds
 results_somatic <- sw_som_fit$results
 
-fwrite(results_somatic, "results/SingleWorm/tables/SuppTable4A_SingleWorm_Somatic_DE.csv")
+fwrite(results_somatic, "results/SingleWorm/tables/SuppTable5A_SingleWorm_Somatic_DE.csv")
 
 # Shared somatic DE genes across both Rup vs. Healthy and Pvl vs. Healthy (2,648 genes)
 de_R_som <- results_somatic[Condition_R_vs_H_padj < 0.05]
@@ -306,12 +306,12 @@ if (!is.null(p_tea_all)) ggsave("results/SingleWorm/figures/FigS5a_TEA_WholeTran
 if (!is.null(p_tea_som)) ggsave("results/SingleWorm/figures/FigS5b_TEA_SomaticOnly.pdf",        p_tea_som, width = 8, height = 6)
 ```
 
-## 5. Core 354-Gene Signature & Progressive Expression Heatmaps — Figures 5D, 5E, S7 & Supplementary Table 4B
+## 5. Core 354-Gene Signature & Progressive Expression Heatmaps — Figures 5D, 5E, S7 & Supplementary Table 5B
 
 We select the top 200 most significant DE somatic genes (`padj < 0.05`, ranked by adjusted $p$-value) independently from **Rup vs. Healthy** and **Pvl vs. Healthy**, and take their **union** (`200 + 200 - 46 overlapping = 354 unique genes`). We then identify subsets showing strict monotonic progression across phenotypic severity (`Healthy < Pvl < Rup` and `Healthy > Pvl > Rup`).
 
 ```{r fig5d-5e-S7-heatmaps}
-# 1. Union of Top 200 DE somatic genes per contrast -> 354 core genes (Fig. 5D, Supp. Table 4B)
+# 1. Union of Top 200 DE somatic genes per contrast -> 354 core genes (Fig. 5D, Supp. Table 5B)
 top200_R <- de_R_som[order(Condition_R_vs_H_padj)][1:200, GeneName]
 top200_P <- de_P_som[order(Condition_P_vs_H_padj)][1:200, GeneName]
 core_354 <- union(top200_R, top200_P)
@@ -336,7 +336,7 @@ top50_prog_up <- results_somatic[GeneName %in% genes_prog_up][
   , mean_padj := (Condition_R_vs_H_padj + Condition_P_vs_H_padj) / 2
 ][order(mean_padj)][1:50, GeneName]
 
-# Export Supplementary Table 4B
+# Export Supplementary Table 5B
 supp_table4b <- results_somatic[GeneName %in% core_354][, `:=`(
   In_Top200_Rup = GeneName %in% top200_R,
   In_Top200_Pvl = GeneName %in% top200_P,
@@ -344,7 +344,7 @@ supp_table4b <- results_somatic[GeneName %in% core_354][, `:=`(
                   ifelse(GeneName %in% genes_prog_down, "H > P > R", "Non-monotonic"))
 )][order(Condition_R_vs_H_padj)]
 
-fwrite(supp_table4b, "results/SingleWorm/tables/SuppTable4B_Core354_Somatic_Genes.csv")
+fwrite(supp_table4b, "results/SingleWorm/tables/SuppTable5B_Core354_Somatic_Genes.csv")
 
 # 3. Helper to build z-scored log1p(normalized counts) matrix and save heatmaps
 build_z_matrix <- function(gene_ids) {

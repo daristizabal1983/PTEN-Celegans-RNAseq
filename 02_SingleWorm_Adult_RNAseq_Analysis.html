@@ -11,7 +11,7 @@
 
 <meta name="author" content="Aristizábal-Corrales &amp; Velázquez-Mudarra et al." />
 
-<meta name="date" content="2026-12-07" />
+<meta name="date" content="2026-12-08" />
 
 <title>02 — Single-Worm Adult RNA-seq Analysis (Interindividual Variability)</title>
 
@@ -1501,7 +1501,7 @@ border-radius: 0px;
 (Interindividual Variability)</h1>
 <h4 class="author">Aristizábal-Corrales &amp; Velázquez-Mudarra et
 al.</h4>
-<h4 class="date">2026-12-07</h4>
+<h4 class="date">2026-12-08</h4>
 
 </div>
 
@@ -1555,9 +1555,9 @@ cat(&quot;Retained single-worm samples:&quot;, ncol(counts_all),
 nf_scran &lt;- calculateSumFactors(counts_all)
 mat_norm &lt;- sweep(counts_all, 2, nf_scran, &quot;/&quot;)</code></pre>
 </div>
-<div id="germline-gene-filtering-via-wormseq-atlas-supplementary-table-3" class="section level2">
+<div id="germline-gene-filtering-via-wormseq-atlas-supplementary-table-4" class="section level2">
 <h2>2. Germline Gene Filtering via WormSeq Atlas — Supplementary Table
-3</h2>
+4</h2>
 <p>To eliminate confounding transcriptomic variation driven by
 differences in germ cell proliferation/composition across individuals,
 we identify germline-expressed genes using the whole-body adult <em>C.
@@ -1616,7 +1616,7 @@ supp_table3 &lt;- data.table(
   Classification = ifelse(rownames(counts_all) %in% germline_genes_5pct, &quot;Germline_Filtered&quot;,
                    ifelse(rownames(counts_all) %in% somatic_genes_in_data, &quot;Somatic_Retained&quot;, &quot;Unassigned_LowAtlas&quot;))
 )
-fwrite(supp_table3, &quot;results/SingleWorm/tables/SuppTable3_Somatic_and_Germline_GeneSets.csv&quot;)</code></pre>
+fwrite(supp_table3, &quot;results/SingleWorm/tables/SuppTable4_Somatic_and_Germline_GeneSets.csv&quot;)</code></pre>
 <div id="benchmark-of-germline-cutoff-against-independent-datasets-ortiz-2014-wang-2009-tzur-2018" class="section level3">
 <h3>Benchmark of Germline Cutoff Against Independent Datasets (Ortiz
 2014, Wang 2009, Tzur 2018)</h3>
@@ -1708,9 +1708,9 @@ p_pca &lt;- ggplot(pca_dt, aes(PC1, PC2, color = Condition)) +
 
 ggsave(&quot;results/SingleWorm/figures/Fig5C_Somatic_PCA.pdf&quot;, plot = p_pca, width = 7, height = 5.5)</code></pre>
 </div>
-<div id="differential-expression-deseq2-on-whole-somatic-transcriptomes-supplementary-table-4a-figure-s5" class="section level2">
+<div id="differential-expression-deseq2-on-whole-somatic-transcriptomes-supplementary-table-5a-figure-s5" class="section level2">
 <h2>4. Differential Expression (<code>DESeq2</code>) on Whole &amp;
-Somatic Transcriptomes — Supplementary Table 4A &amp; Figure S5</h2>
+Somatic Transcriptomes — Supplementary Table 5A &amp; Figure S5</h2>
 <pre class="r"><code>run_sw_deseq &lt;- function(count_mat, coldata, sf) {
   dds &lt;- DESeqDataSetFromMatrix(countData = round(count_mat),
                                 colData   = coldata,
@@ -1741,7 +1741,7 @@ sw_som_fit     &lt;- run_sw_deseq(counts_somatic, annots_sw, nf_scran)
 dds_somatic    &lt;- sw_som_fit$dds
 results_somatic &lt;- sw_som_fit$results
 
-fwrite(results_somatic, &quot;results/SingleWorm/tables/SuppTable4A_SingleWorm_Somatic_DE.csv&quot;)
+fwrite(results_somatic, &quot;results/SingleWorm/tables/SuppTable5A_SingleWorm_Somatic_DE.csv&quot;)
 
 # Shared somatic DE genes across both Rup vs. Healthy and Pvl vs. Healthy (2,648 genes)
 de_R_som &lt;- results_somatic[Condition_R_vs_H_padj &lt; 0.05]
@@ -1786,9 +1786,9 @@ if (!is.null(p_tea_all)) ggsave(&quot;results/SingleWorm/figures/FigS5a_TEA_Whol
 if (!is.null(p_tea_som)) ggsave(&quot;results/SingleWorm/figures/FigS5b_TEA_SomaticOnly.pdf&quot;,        p_tea_som, width = 8, height = 6)</code></pre>
 </div>
 </div>
-<div id="core-354-gene-signature-progressive-expression-heatmaps-figures-5d-5e-s7-supplementary-table-4b" class="section level2">
+<div id="core-354-gene-signature-progressive-expression-heatmaps-figures-5d-5e-s7-supplementary-table-5b" class="section level2">
 <h2>5. Core 354-Gene Signature &amp; Progressive Expression Heatmaps —
-Figures 5D, 5E, S7 &amp; Supplementary Table 4B</h2>
+Figures 5D, 5E, S7 &amp; Supplementary Table 5B</h2>
 <p>We select the top 200 most significant DE somatic genes
 (<code>padj &lt; 0.05</code>, ranked by adjusted <span class="math inline">\(p\)</span>-value) independently from <strong>Rup
 vs. Healthy</strong> and <strong>Pvl vs. Healthy</strong>, and take
@@ -1797,7 +1797,7 @@ their <strong>union</strong>
 identify subsets showing strict monotonic progression across phenotypic
 severity (<code>Healthy &lt; Pvl &lt; Rup</code> and
 <code>Healthy &gt; Pvl &gt; Rup</code>).</p>
-<pre class="r"><code># 1. Union of Top 200 DE somatic genes per contrast -&gt; 354 core genes (Fig. 5D, Supp. Table 4B)
+<pre class="r"><code># 1. Union of Top 200 DE somatic genes per contrast -&gt; 354 core genes (Fig. 5D, Supp. Table 5B)
 top200_R &lt;- de_R_som[order(Condition_R_vs_H_padj)][1:200, GeneName]
 top200_P &lt;- de_P_som[order(Condition_P_vs_H_padj)][1:200, GeneName]
 core_354 &lt;- union(top200_R, top200_P)
@@ -1822,7 +1822,7 @@ top50_prog_up &lt;- results_somatic[GeneName %in% genes_prog_up][
   , mean_padj := (Condition_R_vs_H_padj + Condition_P_vs_H_padj) / 2
 ][order(mean_padj)][1:50, GeneName]
 
-# Export Supplementary Table 4B
+# Export Supplementary Table 5B
 supp_table4b &lt;- results_somatic[GeneName %in% core_354][, `:=`(
   In_Top200_Rup = GeneName %in% top200_R,
   In_Top200_Pvl = GeneName %in% top200_P,
@@ -1830,7 +1830,7 @@ supp_table4b &lt;- results_somatic[GeneName %in% core_354][, `:=`(
                   ifelse(GeneName %in% genes_prog_down, &quot;H &gt; P &gt; R&quot;, &quot;Non-monotonic&quot;))
 )][order(Condition_R_vs_H_padj)]
 
-fwrite(supp_table4b, &quot;results/SingleWorm/tables/SuppTable4B_Core354_Somatic_Genes.csv&quot;)
+fwrite(supp_table4b, &quot;results/SingleWorm/tables/SuppTable5B_Core354_Somatic_Genes.csv&quot;)
 
 # 3. Helper to build z-scored log1p(normalized counts) matrix and save heatmaps
 build_z_matrix &lt;- function(gene_ids) {
